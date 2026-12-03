@@ -1,7 +1,7 @@
 # Maintainer: Joshua Ross <git@rossjm.dev>
 
 pkgname=porkbun-tui-git
-pkgver=r2.7465f6a
+pkgver=r3.2e19e7d
 pkgrel=1
 pkgdesc="Terminal UI for managing Porkbun DNS records"
 arch=('x86_64')
