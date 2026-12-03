@@ -1,0 +1,40 @@
+# Maintainer: Joshua Ross <git@rossjm.dev>
+
+pkgname=porkbun-tui-git
+pkgver=r2.7465f6a
+pkgrel=1
+pkgdesc="Terminal UI for managing Porkbun DNS records"
+arch=('x86_64')
+url="https://github.com/jershbytes/porky-tui"
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('git' 'rust')
+provides=('porkbun-tui')
+conflicts=('porkbun-tui')
+source=("git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/porky-tui"
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$srcdir/porky-tui"
+  # aws-lc-sys miscompiles with Arch's default CFLAGS (notably -fno-plt).
+  # Let it use its own defaults while keeping the hardening LDFLAGS.
+  CFLAGS="" CXXFLAGS="" cargo build --release --locked
+}
+
+check() {
+  cd "$srcdir/porky-tui"
+  CFLAGS="" CXXFLAGS="" cargo test --locked
+}
+
+package() {
+  cd "$srcdir/porky-tui"
+  install -Dm755 "target/release/porkbun-tui" "$pkgdir/usr/bin/porkbun-tui"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 config.example.toml "$pkgdir/usr/share/doc/$pkgname/config.example.toml"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,2 +1,6 @@
 /target
 /porkbun.toml
+/packaging/src/
+/packaging/pkg/
+/packaging/*.pkg.tar.*
+/packaging/porky-tui/

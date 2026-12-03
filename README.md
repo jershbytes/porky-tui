@@ -1,6 +1,10 @@
 # porkbun-tui
 
+[![CI](https://github.com/jershbytes/porky-tui/actions/workflows/ci.yml/badge.svg)](https://github.com/jershbytes/porky-tui/actions/workflows/ci.yml)
+
 A terminal UI for managing DNS records on [Porkbun](https://porkbun.com). Pick a domain from your account, browse its records, and add, edit, or delete any record type the Porkbun dashboard supports.
+
+Source: <https://github.com/jershbytes/porky-tui>
 
 ```
  porkbun-tui  example.com
@@ -20,6 +24,7 @@ A terminal UI for managing DNS records on [Porkbun](https://porkbun.com). Pick a
 - Full record list per domain, with host names shown relative to the zone.
 - Record detail view that wraps and scrolls long values such as TXT and DKIM records.
 - Add, edit, and delete records without leaving the terminal.
+- DNSSEC DS record management: list, add, and delete records at the registry.
 - All 16 record types accepted by the Porkbun API: `A`, `AAAA`, `CNAME`, `ALIAS`, `TXT`, `MX`, `NS`, `SRV`, `CAA`, `TLSA`, `SSHFP`, `HTTPS`, `SVCB`, `DS`, `SMIMEA`, `OPENPGPKEY`.
 - Per-type answer validation before anything is sent.
 - Priority field appears only for `MX` and `SRV`.
@@ -41,9 +46,25 @@ Or install it into `~/.cargo/bin`:
 cargo install --path .
 ```
 
+### Arch Linux
+
+A `-git` PKGBUILD lives in `packaging/`. It builds the latest `main` and installs `/usr/bin/porkbun-tui`:
+
+```sh
+cd packaging
+makepkg -si
+```
+
+After pulling new changes, rebuild with:
+
+```sh
+cd packaging
+makepkg -si --cleanbuild
+```
+
 ## Configure
 
-Create an API key at <https://porkbun.com/account/api>. The key needs at least the `read` and `dns` permissions. Make sure the domains you want to manage are opted in to API access (there is an **Opt In All Domains** switch on the API settings page).
+Create an API key at <https://porkbun.com/account/api>. The key needs at least the `read` and `dns` permissions; DNSSEC create/delete also needs the `domains` permission. Make sure the domains you want to manage are opted in to API access (there is an **Opt In All Domains** switch on the API settings page).
 
 Create `~/.config/porkbun-tui/config.toml` (or `$XDG_CONFIG_HOME/porkbun-tui/config.toml`):
 
@@ -108,6 +129,7 @@ Domains that are not opted in to API access are marked `no` and cannot be opened
 | `a` | Add a record |
 | `e` | Edit the selected record |
 | `d` | Delete the selected record |
+| `n` | Open DNSSEC management |
 | `r` | Refresh |
 | `Esc` | Back to domains |
 | `q` | Quit |
@@ -140,6 +162,22 @@ Domains that are not opted in to API access are marked `no` and cannot be opened
 | `e` | Edit this record |
 | `d` | Delete this record |
 | `Enter`, `Esc`, `q` | Close the detail view |
+
+### DNSSEC
+
+Press `n` on the records screen to manage DS records at the registry.
+
+| Key | Action |
+| --- | --- |
+| `a` | Add a DS record |
+| `d` | Delete the selected record |
+| `r` | Refresh |
+| `Esc` | Back to records |
+| `q` | Quit |
+
+The add form takes the four required fields: **Key Tag**, **Algorithm**, **Digest Type**, and **Digest**. Algorithm `8` (RSA/SHA-256) or `13` (ECDSA/SHA-256) with digest type `2` (SHA-256) is accepted by the widest range of registries. The digest must be hexadecimal with an even number of characters.
+
+DNSSEC create/delete requires the `domains` permission on the API key. Deleting asks for confirmation because most registries delete all records matching the key data, not only the selected key tag.
 
 ### Record form
 
@@ -174,14 +212,19 @@ The Host field is the subdomain only. Leave it blank or enter `@` for the apex; 
 
 - If a domain is delegated to nameservers other than Porkbun's, or has Cloudflare proxy enabled, Porkbun still accepts DNS writes but they may not affect what resolves. The status line shows the API's warning when this happens.
 - The API's `prio` field is only sent for `MX` and `SRV` records.
+- DNSSEC records live at the registry, not in the zone. Creating or deleting one requires the `domains` scope, and the registry may delete all records matching the key data.
 - Deleting a record asks for confirmation and cannot be undone.
 
 ## Development
 
 ```sh
-cargo test
-cargo clippy --all-targets
 cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
-The API client reads `base_url` from the config, so it can be pointed at a local mock server for integration testing.
+GitHub Actions runs the same checks plus a release build on every push and pull request. The API client reads `base_url` from the config, so it can be pointed at a local mock server for integration testing.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

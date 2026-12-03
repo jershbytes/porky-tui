@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -51,6 +52,23 @@ pub struct NewRecord {
     pub ttl: u32,
     pub prio: Option<u16>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DnssecEntry {
+    pub key_tag: String,
+    pub alg: String,
+    pub digest_type: String,
+    pub digest: String,
+    pub pub_key: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewDnssec {
+    pub key_tag: String,
+    pub alg: String,
+    pub digest_type: String,
+    pub digest: String,
 }
 
 #[derive(Debug, Clone)]
@@ -186,6 +204,82 @@ impl Client {
         Ok(response.warnings)
     }
 
+    pub fn list_dnssec(&self, domain: &str) -> Result<Vec<DnssecEntry>, ApiError> {
+        #[derive(Deserialize)]
+        struct DnssecValue {
+            #[serde(default)]
+            alg: String,
+            #[serde(rename = "digestType", default)]
+            digest_type: String,
+            #[serde(default)]
+            digest: String,
+            #[serde(rename = "pubKey")]
+            pub_key: Option<String>,
+        }
+
+        #[derive(Deserialize)]
+        struct DnssecResponse {
+            #[serde(default)]
+            records: HashMap<String, DnssecValue>,
+        }
+
+        let response: DnssecResponse =
+            self.post(&format!("/dns/getDnssecRecords/{domain}"), json!({}))?;
+        let mut entries: Vec<DnssecEntry> = response
+            .records
+            .into_iter()
+            .map(|(key_tag, value)| DnssecEntry {
+                key_tag,
+                alg: value.alg,
+                digest_type: value.digest_type,
+                digest: value.digest,
+                pub_key: value.pub_key,
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            a.key_tag
+                .parse::<u16>()
+                .unwrap_or(u16::MAX)
+                .cmp(&b.key_tag.parse::<u16>().unwrap_or(u16::MAX))
+        });
+        Ok(entries)
+    }
+
+    pub fn create_dnssec(
+        &self,
+        domain: &str,
+        record: &NewDnssec,
+    ) -> Result<CreateOutcome, ApiError> {
+        #[derive(Deserialize)]
+        struct BasicResponse {
+            #[serde(default)]
+            warnings: Vec<String>,
+        }
+
+        let response: BasicResponse = self.post(
+            &format!("/dns/createDnssecRecord/{domain}"),
+            dnssec_body(record),
+        )?;
+        Ok(CreateOutcome {
+            message: format!("Created DNSSEC record for key tag {}", record.key_tag),
+            warnings: response.warnings,
+        })
+    }
+
+    pub fn delete_dnssec(&self, domain: &str, key_tag: &str) -> Result<Vec<String>, ApiError> {
+        #[derive(Deserialize)]
+        struct BasicResponse {
+            #[serde(default)]
+            warnings: Vec<String>,
+        }
+
+        let response: BasicResponse = self.post(
+            &format!("/dns/deleteDnssecRecord/{domain}/{key_tag}"),
+            json!({}),
+        )?;
+        Ok(response.warnings)
+    }
+
     fn post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T, ApiError> {
         let url = format!("{}{}", self.base, path);
         let response = self
@@ -230,6 +324,15 @@ impl Client {
         serde_json::from_value(value)
             .map_err(|err| ApiError::new(format!("Unexpected response from Porkbun: {err}")))
     }
+}
+
+fn dnssec_body(record: &NewDnssec) -> Value {
+    json!({
+        "keyTag": record.key_tag,
+        "alg": record.alg,
+        "digestType": record.digest_type,
+        "digest": record.digest,
+    })
 }
 
 fn record_body(record: &NewRecord, editing: bool) -> Value {
@@ -299,5 +402,19 @@ mod tests {
         record.notes = Some("hello".to_string());
         let body = record_body(&record, true);
         assert_eq!(body["notes"], "hello");
+    }
+
+    #[test]
+    fn dnssec_body_uses_api_field_names() {
+        let body = dnssec_body(&NewDnssec {
+            key_tag: "12345".to_string(),
+            alg: "13".to_string(),
+            digest_type: "2".to_string(),
+            digest: "ABCDEF".to_string(),
+        });
+        assert_eq!(body["keyTag"], "12345");
+        assert_eq!(body["alg"], "13");
+        assert_eq!(body["digestType"], "2");
+        assert_eq!(body["digest"], "ABCDEF");
     }
 }

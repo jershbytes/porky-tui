@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A terminal UI for managing Porkbun DNS records"
+license = "MIT"
 
 [dependencies]
 dirs = "7.0.0"

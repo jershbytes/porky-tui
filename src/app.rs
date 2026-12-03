@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -7,7 +7,9 @@ use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::api::{Client, CreateOutcome, DnsRecord, Domain, NewRecord, RecordsPage};
+use crate::api::{
+    Client, CreateOutcome, DnsRecord, DnssecEntry, Domain, NewDnssec, NewRecord, RecordsPage,
+};
 use crate::config::Config;
 use crate::record::{
     RecordType, TextField, normalize_host, parse_prio, parse_ttl, relative_name, validate_host,
@@ -38,6 +40,9 @@ pub enum Pending {
     Records,
     Save,
     Delete,
+    Dnssec,
+    DnssecSave,
+    DnssecDelete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +52,9 @@ pub enum Screen {
     Form,
     ConfirmDelete,
     Detail,
+    Dnssec,
+    DnssecForm,
+    DnssecConfirmDelete,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +68,107 @@ pub struct DetailView {
     pub record: DnsRecord,
     pub domain: String,
     pub scroll: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct DnssecFormState {
+    pub key_tag: TextField,
+    pub alg: TextField,
+    pub digest_type: TextField,
+    pub digest: TextField,
+    pub focus: usize,
+    pub error: Option<String>,
+}
+
+impl DnssecFormState {
+    pub fn new() -> Self {
+        Self {
+            key_tag: TextField::default(),
+            alg: TextField::new("13"),
+            digest_type: TextField::new("2"),
+            digest: TextField::default(),
+            focus: 0,
+            error: None,
+        }
+    }
+
+    pub fn next_field(&mut self) {
+        self.focus = (self.focus + 1) % 4;
+    }
+
+    pub fn prev_field(&mut self) {
+        self.focus = (self.focus + 3) % 4;
+    }
+
+    pub fn field(&self, index: usize) -> Option<&TextField> {
+        match index {
+            0 => Some(&self.key_tag),
+            1 => Some(&self.alg),
+            2 => Some(&self.digest_type),
+            3 => Some(&self.digest),
+            _ => None,
+        }
+    }
+
+    pub fn field_mut(&mut self) -> Option<&mut TextField> {
+        match self.focus {
+            0 => Some(&mut self.key_tag),
+            1 => Some(&mut self.alg),
+            2 => Some(&mut self.digest_type),
+            3 => Some(&mut self.digest),
+            _ => None,
+        }
+    }
+
+    pub fn to_record(&self) -> Result<NewDnssec, String> {
+        let key_tag = self.key_tag.value.trim().to_string();
+
+        if key_tag.is_empty() {
+            return Err("Key tag cannot be empty".to_string());
+        }
+        key_tag
+            .parse::<u16>()
+            .map_err(|_| "Key tag must be a number from 0 to 65535".to_string())?;
+
+        let alg = self.alg.value.trim().to_string();
+        if alg.is_empty() {
+            return Err("Algorithm cannot be empty".to_string());
+        }
+        alg.parse::<u8>()
+            .map_err(|_| "Algorithm must be a number from 0 to 255".to_string())?;
+
+        let digest_type = self.digest_type.value.trim().to_string();
+        if digest_type.is_empty() {
+            return Err("Digest type cannot be empty".to_string());
+        }
+        digest_type
+            .parse::<u8>()
+            .map_err(|_| "Digest type must be a number from 0 to 255".to_string())?;
+
+        let digest = self.digest.value.trim().to_string();
+        if digest.is_empty() {
+            return Err("Digest cannot be empty".to_string());
+        }
+        if !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Digest must be hexadecimal".to_string());
+        }
+        if !digest.len().is_multiple_of(2) {
+            return Err("Digest must have an even number of hex characters".to_string());
+        }
+
+        Ok(NewDnssec {
+            key_tag,
+            alg,
+            digest_type,
+            digest,
+        })
+    }
+}
+
+impl Default for DnssecFormState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +320,9 @@ enum ApiEvent {
     Records(Result<RecordsPage, String>),
     Saved(Result<CreateOutcome, String>),
     Deleted(Result<Vec<String>, String>),
+    Dnssec(Result<Vec<DnssecEntry>, String>),
+    DnssecSaved(Result<CreateOutcome, String>),
+    DnssecDeleted(Result<Vec<String>, String>),
 }
 
 pub struct App {
@@ -230,6 +342,10 @@ pub struct App {
     pub form_mode: FormMode,
     pub detail: Option<DetailView>,
     pub confirm: Option<usize>,
+    pub dnssec_records: Vec<DnssecEntry>,
+    pub dnssec_cursor: usize,
+    pub dnssec_form: DnssecFormState,
+    pub dnssec_confirm: Option<usize>,
     pub status: Status,
     pub pending: Option<Pending>,
     pub spinner: usize,
@@ -262,6 +378,10 @@ impl App {
             form_mode: FormMode::Add,
             detail: None,
             confirm: None,
+            dnssec_records: Vec::new(),
+            dnssec_cursor: 0,
+            dnssec_form: DnssecFormState::new(),
+            dnssec_confirm: None,
             status: Status::Info("Connecting to Porkbun…".to_string()),
             pending: None,
             spinner: 0,
@@ -277,18 +397,36 @@ impl App {
     }
 
     pub fn run<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), String> {
+        // Read terminal input on its own thread. The main loop uses a
+        // recv_timeout so it stays responsive and never blocks on crossterm's
+        // poll implementation.
+        let (input_tx, input_rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(event) = event::read() {
+                if input_tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+
         loop {
             self.drain_events();
             terminal
                 .draw(|frame| ui::draw(frame, self))
                 .map_err(|err| err.to_string())?;
 
-            if event::poll(Duration::from_millis(50)).map_err(|err| err.to_string())? {
-                match event::read().map_err(|err| err.to_string())? {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
-                    Event::Paste(text) => self.handle_paste(text),
-                    _ => {}
+            match input_rx.try_recv() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                    self.handle_key(key);
                 }
+                Ok(Event::Paste(text)) => {
+                    self.handle_paste(text);
+                }
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(TryRecvError::Disconnected) => break,
             }
 
             self.spinner = self.spinner.wrapping_add(1);
@@ -319,6 +457,9 @@ impl App {
             Screen::Form => self.handle_form_key(key),
             Screen::ConfirmDelete => self.handle_confirm_key(key),
             Screen::Detail => self.handle_detail_key(key),
+            Screen::Dnssec => self.handle_dnssec_key(key),
+            Screen::DnssecForm => self.handle_dnssec_form_key(key),
+            Screen::DnssecConfirmDelete => self.handle_dnssec_confirm_key(key),
             Screen::Domains if self.filter_mode => self.handle_filter_key(key),
             Screen::Domains => self.handle_domains_key(key),
             Screen::Records => self.handle_records_key(key),
@@ -449,6 +590,7 @@ impl App {
                 }
             }
             KeyCode::Char('r') => self.refresh_records(None),
+            KeyCode::Char('n') => self.open_dnssec(),
             KeyCode::Esc => {
                 self.screen = Screen::Domains;
                 self.selected_domain = None;
@@ -743,6 +885,206 @@ impl App {
         });
     }
 
+    fn open_dnssec(&mut self) {
+        if self.pending.is_some() || self.selected_domain.is_none() {
+            return;
+        }
+        self.screen = Screen::Dnssec;
+        self.dnssec_records.clear();
+        self.dnssec_cursor = 0;
+        self.refresh_dnssec(None);
+    }
+
+    fn refresh_dnssec(&mut self, keep_status: Option<Status>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(domain) = self.selected_domain.clone() else {
+            return;
+        };
+        self.pending = Some(Pending::Dnssec);
+        self.load_status = keep_status.clone();
+        self.status = keep_status
+            .unwrap_or_else(|| Status::Info(format!("Loading DNSSEC records for {domain}…")));
+
+        let client = Arc::clone(&self.client);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = client.list_dnssec(&domain);
+            let _ = tx.send(ApiEvent::Dnssec(result.map_err(|err| err.to_string())));
+        });
+    }
+
+    fn handle_dnssec_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.dnssec_cursor = self.dnssec_cursor.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.dnssec_cursor + 1 < self.dnssec_records.len() {
+                    self.dnssec_cursor += 1;
+                }
+            }
+            KeyCode::PageUp => {
+                self.dnssec_cursor = self.dnssec_cursor.saturating_sub(10);
+            }
+            KeyCode::PageDown => {
+                self.dnssec_cursor =
+                    (self.dnssec_cursor + 10).min(self.dnssec_records.len().saturating_sub(1));
+            }
+            KeyCode::Home => self.dnssec_cursor = 0,
+            KeyCode::End => {
+                self.dnssec_cursor = self.dnssec_records.len().saturating_sub(1);
+            }
+            KeyCode::Char('a') => self.open_dnssec_form(),
+            KeyCode::Char('d') => {
+                if self.pending.is_none() && !self.dnssec_records.is_empty() {
+                    self.dnssec_confirm = Some(self.dnssec_cursor);
+                    self.screen = Screen::DnssecConfirmDelete;
+                }
+            }
+            KeyCode::Char('r') => self.refresh_dnssec(None),
+            KeyCode::Esc => {
+                self.screen = Screen::Records;
+                self.dnssec_records.clear();
+                self.dnssec_cursor = 0;
+            }
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('q') => self.should_quit = true,
+            _ => {}
+        }
+    }
+
+    fn open_dnssec_form(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.dnssec_form = DnssecFormState::new();
+        self.screen = Screen::DnssecForm;
+        self.status = Status::Info("New DNSSEC record".to_string());
+    }
+
+    fn handle_dnssec_form_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.screen = Screen::Dnssec;
+                self.dnssec_form.error = None;
+            }
+            KeyCode::Tab => self.dnssec_form.next_field(),
+            KeyCode::BackTab => self.dnssec_form.prev_field(),
+            KeyCode::Up => self.dnssec_form.prev_field(),
+            KeyCode::Down => self.dnssec_form.next_field(),
+            KeyCode::Left => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.left();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.right();
+                }
+            }
+            KeyCode::Home => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.home();
+                }
+            }
+            KeyCode::End => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.end();
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.backspace();
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.delete();
+                }
+            }
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.submit_dnssec_form();
+            }
+            KeyCode::Enter => self.submit_dnssec_form(),
+            KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(field) = self.dnssec_form.field_mut() {
+                    field.insert(character);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn submit_dnssec_form(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(domain) = self.selected_domain.clone() else {
+            self.status = Status::Error("No domain selected".to_string());
+            return;
+        };
+        let record = match self.dnssec_form.to_record() {
+            Ok(record) => record,
+            Err(error) => {
+                self.dnssec_form.error = Some(error.clone());
+                self.status = Status::Error(error);
+                return;
+            }
+        };
+
+        self.pending = Some(Pending::DnssecSave);
+        self.dnssec_form.error = None;
+        self.status = Status::Info("Creating DNSSEC record…".to_string());
+
+        let client = Arc::clone(&self.client);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = client.create_dnssec(&domain, &record);
+            let _ = tx.send(ApiEvent::DnssecSaved(result.map_err(|err| err.to_string())));
+        });
+    }
+
+    fn handle_dnssec_confirm_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.start_dnssec_delete(),
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
+                self.dnssec_confirm = None;
+                self.screen = Screen::Dnssec;
+            }
+            _ => {}
+        }
+    }
+
+    fn start_dnssec_delete(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(index) = self.dnssec_confirm.take() else {
+            return;
+        };
+        let Some(entry) = self.dnssec_records.get(index).cloned() else {
+            return;
+        };
+        let Some(domain) = self.selected_domain.clone() else {
+            return;
+        };
+
+        self.screen = Screen::Dnssec;
+        self.pending = Some(Pending::DnssecDelete);
+        self.status = Status::Info(format!("Deleting DNSSEC record {}…", entry.key_tag));
+
+        let client = Arc::clone(&self.client);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = client.delete_dnssec(&domain, &entry.key_tag);
+            let _ = tx.send(ApiEvent::DnssecDeleted(
+                result.map_err(|err| err.to_string()),
+            ));
+        });
+    }
+
     fn refresh_domains(&mut self) {
         if self.pending.is_some() {
             return;
@@ -898,6 +1240,108 @@ impl App {
                 self.pending = None;
                 self.status = Status::Error(error);
             }
+            ApiEvent::Dnssec(Ok(entries)) => {
+                self.dnssec_records = entries;
+                self.dnssec_cursor = self
+                    .dnssec_cursor
+                    .min(self.dnssec_records.len().saturating_sub(1));
+                self.pending = None;
+                let count = self.dnssec_records.len();
+                self.status = match self.load_status.take() {
+                    Some(status) => status,
+                    None => Status::Info(format!(
+                        "{count} DNSSEC record{}",
+                        if count == 1 { "" } else { "s" }
+                    )),
+                };
+            }
+            ApiEvent::Dnssec(Err(error)) => {
+                self.pending = None;
+                self.load_status = None;
+                self.status = Status::Error(error);
+            }
+            ApiEvent::DnssecSaved(Ok(outcome)) => {
+                self.pending = None;
+                self.screen = Screen::Dnssec;
+                self.dnssec_form.error = None;
+                let status = if outcome.warnings.is_empty() {
+                    Status::Success(outcome.message)
+                } else {
+                    Status::Warning(format!(
+                        "{} — {}",
+                        outcome.message,
+                        outcome.warnings.join("; ")
+                    ))
+                };
+                self.refresh_dnssec(Some(status));
+            }
+            ApiEvent::DnssecSaved(Err(error)) => {
+                self.pending = None;
+                self.dnssec_form.error = Some(error.clone());
+                self.status = Status::Error(error);
+            }
+            ApiEvent::DnssecDeleted(Ok(warnings)) => {
+                self.pending = None;
+                self.screen = Screen::Dnssec;
+                let status = if warnings.is_empty() {
+                    Status::Success("DNSSEC record deleted".to_string())
+                } else {
+                    Status::Warning(format!("DNSSEC record deleted — {}", warnings.join("; ")))
+                };
+                self.refresh_dnssec(Some(status));
+            }
+            ApiEvent::DnssecDeleted(Err(error)) => {
+                self.pending = None;
+                self.status = Status::Error(error);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dnssec_form_defaults_to_ecdsa_sha256() {
+        let form = DnssecFormState::new();
+        assert_eq!(form.alg.value, "13");
+        assert_eq!(form.digest_type.value, "2");
+    }
+
+    #[test]
+    fn dnssec_form_builds_record() {
+        let mut form = DnssecFormState::new();
+        form.key_tag = TextField::new("12345");
+        form.digest = TextField::new("ABCDEF");
+        let record = form.to_record().unwrap();
+        assert_eq!(record.key_tag, "12345");
+        assert_eq!(record.alg, "13");
+        assert_eq!(record.digest_type, "2");
+        assert_eq!(record.digest, "ABCDEF");
+    }
+
+    #[test]
+    fn dnssec_form_rejects_bad_key_tag() {
+        let mut form = DnssecFormState::new();
+        form.key_tag = TextField::new("nope");
+        form.digest = TextField::new("ABCDEF");
+        assert!(form.to_record().unwrap_err().contains("Key tag"));
+    }
+
+    #[test]
+    fn dnssec_form_rejects_non_hex_digest() {
+        let mut form = DnssecFormState::new();
+        form.key_tag = TextField::new("12345");
+        form.digest = TextField::new("nothex");
+        assert!(form.to_record().unwrap_err().contains("hexadecimal"));
+    }
+
+    #[test]
+    fn dnssec_form_rejects_odd_digest() {
+        let mut form = DnssecFormState::new();
+        form.key_tag = TextField::new("12345");
+        form.digest = TextField::new("ABC");
+        assert!(form.to_record().unwrap_err().contains("even"));
     }
 }
