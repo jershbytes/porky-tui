@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wr
 use crate::app::{App, FormMode, Screen, Status};
 use crate::record::relative_name;
 
-pub fn draw(frame: &mut Frame, app: &App) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
@@ -19,7 +19,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     render_header(frame, app, chunks[0]);
     match app.screen {
         Screen::Domains => render_domains(frame, app, chunks[1]),
-        Screen::Records | Screen::Form | Screen::ConfirmDelete => {
+        Screen::Records | Screen::Form | Screen::ConfirmDelete | Screen::Detail => {
             render_records(frame, app, chunks[1]);
         }
     }
@@ -31,6 +31,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if app.screen == Screen::ConfirmDelete {
         render_confirm(frame, app);
+    }
+    if app.screen == Screen::Detail {
+        render_detail(frame, app);
     }
     if app.help {
         render_help(frame);
@@ -370,6 +373,94 @@ fn render_confirm(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), inner);
 }
 
+fn render_detail(frame: &mut Frame, app: &mut App) {
+    let area = centered_rect(78, 78, frame.area());
+    frame.render_widget(Clear, area);
+
+    let Some(detail) = &mut app.detail else {
+        return;
+    };
+    let title = format!(" Record detail — {} ", detail.domain);
+    let block = Block::bordered()
+        .title(title)
+        .border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    let content_area = chunks[0];
+    let footer_area = chunks[1];
+
+    let label_style = Style::new().fg(Color::Gray);
+    let value_style = Style::new().fg(Color::White);
+    let heading_style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled(format!("{:<10}", "Type"), label_style),
+        Span::styled(detail.record.record_type.clone(), value_style),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled(format!("{:<10}", "Host"), label_style),
+        Span::styled(
+            relative_name(&detail.record.name, &detail.domain),
+            value_style,
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled(format!("{:<10}", "TTL"), label_style),
+        Span::styled(detail.record.ttl.clone(), value_style),
+    ]));
+    if let Some(prio) = &detail.record.prio {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<10}", "Priority"), label_style),
+            Span::styled(prio.clone(), value_style),
+        ]));
+    }
+    if let Some(notes) = &detail.record.notes {
+        lines.push(Line::from(Span::styled("Notes", heading_style)));
+        push_wrapped(&mut lines, notes);
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("Answer", heading_style)));
+    push_wrapped(&mut lines, &detail.record.content);
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled(format!("{:<10}", "Record ID"), label_style),
+        Span::styled(detail.record.id.clone(), value_style),
+    ]));
+
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let line_count = paragraph
+        .line_count(content_area.width)
+        .min(u16::MAX as usize) as u16;
+    let max_scroll = line_count.saturating_sub(content_area.height);
+    detail.scroll = detail.scroll.min(max_scroll);
+    frame.render_widget(paragraph.scroll((detail.scroll, 0)), content_area);
+
+    let hint = if max_scroll > 0 {
+        "↑↓/PgUp/PgDn scroll · e edit · d delete · Esc close"
+    } else {
+        "e edit · d delete · Esc close"
+    };
+    frame.render_widget(
+        Paragraph::new(hint).style(Style::new().fg(Color::DarkGray)),
+        footer_area,
+    );
+}
+
+fn push_wrapped(lines: &mut Vec<Line<'static>>, value: &str) {
+    if value.is_empty() {
+        lines.push(Line::from(""));
+        return;
+    }
+    for line in value.lines() {
+        lines.push(Line::from(line.to_string()));
+    }
+}
+
 fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     let (style, prefix) = match &app.status {
         Status::Info(_) => (Style::new().fg(Color::Gray), ""),
@@ -388,9 +479,12 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = match app.screen {
         Screen::Domains if app.filter_mode => "type to filter · Enter accept · Esc cancel",
         Screen::Domains => "↑↓ move · Enter open · / filter · r refresh · ? help · q quit",
-        Screen::Records => "↑↓ move · a add · e edit · d delete · r refresh · Esc back · q quit",
+        Screen::Records => {
+            "↑↓ move · Enter detail · a add · e edit · d delete · r refresh · Esc back · q quit"
+        }
         Screen::Form => "Tab next · ←/→ change type · Enter save · Esc cancel",
         Screen::ConfirmDelete => "y delete · n cancel",
+        Screen::Detail => "↑↓/PgUp/PgDn scroll · e edit · d delete · Esc close",
     };
     frame.render_widget(
         Paragraph::new(hints).style(Style::new().fg(Color::DarkGray)),
@@ -417,11 +511,18 @@ fn render_help(frame: &mut Frame) {
         Line::from("  r            refresh"),
         Line::from(""),
         Line::from(Span::styled("Records", heading)),
+        Line::from("  Enter        open record detail"),
         Line::from("  a            add record"),
         Line::from("  e            edit selected record"),
         Line::from("  d            delete selected record"),
         Line::from("  r            refresh"),
         Line::from("  Esc          back to domains"),
+        Line::from(""),
+        Line::from(Span::styled("Record detail", heading)),
+        Line::from("  ↑/↓, PgUp/PgDn  scroll"),
+        Line::from("  e              edit"),
+        Line::from("  d              delete"),
+        Line::from("  Esc            close"),
         Line::from(""),
         Line::from(Span::styled("Record form", heading)),
         Line::from("  Tab/↑/↓      move between fields"),

@@ -18,6 +18,7 @@ A terminal UI for managing DNS records on [Porkbun](https://porkbun.com). Pick a
 
 - Domain picker with filtering, API-access status, and expiry dates.
 - Full record list per domain, with host names shown relative to the zone.
+- Record detail view that wraps and scrolls long values such as TXT and DKIM records.
 - Add, edit, and delete records without leaving the terminal.
 - All 16 record types accepted by the Porkbun API: `A`, `AAAA`, `CNAME`, `ALIAS`, `TXT`, `MX`, `NS`, `SRV`, `CAA`, `TLSA`, `SSHFP`, `HTTPS`, `SVCB`, `DS`, `SMIMEA`, `OPENPGPKEY`.
 - Per-type answer validation before anything is sent.
@@ -103,12 +104,42 @@ Domains that are not opted in to API access are marked `no` and cannot be opened
 | Key | Action |
 | --- | --- |
 | `↑` / `↓`, `j` / `k` | Move |
+| `Enter` | Open the record detail view |
 | `a` | Add a record |
 | `e` | Edit the selected record |
 | `d` | Delete the selected record |
 | `r` | Refresh |
 | `Esc` | Back to domains |
 | `q` | Quit |
+
+### Record detail
+
+`Enter` on a record opens a detail view with the full answer, notes, and record ID. Long values wrap and can be scrolled.
+
+```
+┌ Record detail — example.com ─────────────────────────────┐
+│ Type      TXT                                            │
+│ Host      _dmarc                                         │
+│ TTL       600                                            │
+│ Notes     DKIM key                                       │
+│                                                          │
+│ Answer                                                   │
+│ v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...    │
+│ ...                                                      │
+│ Record ID 12345                                          │
+│                                                          │
+│ ↑↓/PgUp/PgDn scroll · e edit · d delete · Esc close      │
+└──────────────────────────────────────────────────────────┘
+```
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓`, `j` / `k` | Scroll one line |
+| `PgUp` / `PgDn` | Scroll ten lines |
+| `Home` / `End` | Jump to the start / end |
+| `e` | Edit this record |
+| `d` | Delete this record |
+| `Enter`, `Esc`, `q` | Close the detail view |
 
 ### Record form
 

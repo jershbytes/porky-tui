@@ -46,12 +46,20 @@ pub enum Screen {
     Records,
     Form,
     ConfirmDelete,
+    Detail,
 }
 
 #[derive(Debug, Clone)]
 pub enum FormMode {
     Add,
     Edit { id: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct DetailView {
+    pub record: DnsRecord,
+    pub domain: String,
+    pub scroll: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +228,7 @@ pub struct App {
     pub screen: Screen,
     pub form: FormState,
     pub form_mode: FormMode,
+    pub detail: Option<DetailView>,
     pub confirm: Option<usize>,
     pub status: Status,
     pub pending: Option<Pending>,
@@ -251,6 +260,7 @@ impl App {
             record_cursor: 0,
             screen: Screen::Domains,
             form_mode: FormMode::Add,
+            detail: None,
             confirm: None,
             status: Status::Info("Connecting to Porkbun…".to_string()),
             pending: None,
@@ -308,6 +318,7 @@ impl App {
         match self.screen {
             Screen::Form => self.handle_form_key(key),
             Screen::ConfirmDelete => self.handle_confirm_key(key),
+            Screen::Detail => self.handle_detail_key(key),
             Screen::Domains if self.filter_mode => self.handle_filter_key(key),
             Screen::Domains => self.handle_domains_key(key),
             Screen::Records => self.handle_records_key(key),
@@ -428,6 +439,7 @@ impl App {
             KeyCode::End => {
                 self.record_cursor = self.records.len().saturating_sub(1);
             }
+            KeyCode::Enter => self.open_detail(),
             KeyCode::Char('a') => self.open_add_form(),
             KeyCode::Char('e') => self.open_edit_form(),
             KeyCode::Char('d') => {
@@ -524,6 +536,74 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn handle_detail_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+                self.detail = None;
+                self.screen = Screen::Records;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(detail) = &mut self.detail {
+                    detail.scroll = detail.scroll.saturating_sub(1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(detail) = &mut self.detail {
+                    detail.scroll = detail.scroll.saturating_add(1);
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(detail) = &mut self.detail {
+                    detail.scroll = detail.scroll.saturating_sub(10);
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(detail) = &mut self.detail {
+                    detail.scroll = detail.scroll.saturating_add(10);
+                }
+            }
+            KeyCode::Home => {
+                if let Some(detail) = &mut self.detail {
+                    detail.scroll = 0;
+                }
+            }
+            KeyCode::End => {
+                if let Some(detail) = &mut self.detail {
+                    detail.scroll = u16::MAX;
+                }
+            }
+            KeyCode::Char('e') => {
+                self.detail = None;
+                self.screen = Screen::Records;
+                self.open_edit_form();
+            }
+            KeyCode::Char('d') => {
+                self.detail = None;
+                self.screen = Screen::Records;
+                if !self.records.is_empty() {
+                    self.confirm = Some(self.record_cursor);
+                    self.screen = Screen::ConfirmDelete;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_detail(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(record) = self.records.get(self.record_cursor).cloned() else {
+            return;
+        };
+        self.detail = Some(DetailView {
+            record,
+            domain: self.selected_domain.clone().unwrap_or_default(),
+            scroll: 0,
+        });
+        self.screen = Screen::Detail;
     }
 
     fn open_selected_domain(&mut self) {
