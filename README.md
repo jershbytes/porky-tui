@@ -15,7 +15,7 @@ Source: <https://github.com/jershbytes/porky-tui>
 │  MX    @           mail.example.com          600     10             │
 └──────────────────────────────────────────────────────────────────────┘
 3 records
-↑↓ move · a add · e edit · d delete · r refresh · Esc back · q quit
+↑↓ move · Enter detail · a add · e edit · d delete · n dnssec · r refresh · Esc back · q quit
 ```
 
 ## Features
@@ -48,7 +48,7 @@ cargo install --path .
 
 ### Arch Linux
 
-A `-git` PKGBUILD lives in `packaging/`. It builds the latest `main` and installs `/usr/bin/porkbun-tui`:
+A `-git` PKGBUILD (`porkbun-tui-git`) lives in `packaging/`. It builds the latest `main` and installs `/usr/bin/porkbun-tui`:
 
 ```sh
 cd packaging
@@ -73,7 +73,7 @@ api_key = "pk1_your_public_key"
 secret_key = "sk1_your_secret_key"
 ```
 
-Protect it:
+A copy of the sample is in [`config.example.toml`](config.example.toml). Protect the real file:
 
 ```sh
 chmod 600 ~/.config/porkbun-tui/config.toml
@@ -131,6 +131,7 @@ Domains that are not opted in to API access are marked `no` and cannot be opened
 | `d` | Delete the selected record |
 | `n` | Open DNSSEC management |
 | `r` | Refresh |
+| `?` | Help |
 | `Esc` | Back to domains |
 | `q` | Quit |
 
@@ -172,6 +173,7 @@ Press `n` on the records screen to manage DS records at the registry.
 | `a` | Add a DS record |
 | `d` | Delete the selected record |
 | `r` | Refresh |
+| `?` | Help |
 | `Esc` | Back to records |
 | `q` | Quit |
 
@@ -185,7 +187,7 @@ DNSSEC create/delete requires the `domains` permission on the API key. Deleting 
 | --- | --- |
 | `Tab` / `Shift-Tab`, `↑` / `↓` | Move between fields |
 | `←` / `→` | Change record type (when the Type field is focused) |
-| `Enter` | Save |
+| `Enter` / `Ctrl-S` | Save |
 | `Esc` | Cancel |
 
 The Host field is the subdomain only. Leave it blank or enter `@` for the apex; a fully-qualified name such as `www.example.com` is accepted and normalized to `www`.
@@ -213,7 +215,7 @@ The Host field is the subdomain only. Leave it blank or enter `@` for the apex; 
 - If a domain is delegated to nameservers other than Porkbun's, or has Cloudflare proxy enabled, Porkbun still accepts DNS writes but they may not affect what resolves. The status line shows the API's warning when this happens.
 - The API's `prio` field is only sent for `MX` and `SRV` records.
 - DNSSEC records live at the registry, not in the zone. Creating or deleting one requires the `domains` scope, and the registry may delete all records matching the key data.
-- Deleting a record asks for confirmation and cannot be undone.
+- Deleting a DNS record or DNSSEC record asks for confirmation and cannot be undone.
 
 ## Development
 
@@ -224,6 +226,10 @@ cargo test
 ```
 
 GitHub Actions runs the same checks plus a release build on every push and pull request. The API client reads `base_url` from the config, so it can be pointed at a local mock server for integration testing.
+
+## Credits
+
+Maintained by [JershBytes](https://github.com/jershbytes). Built with assistance from **omp**, an AI coding assistant.
 
 ## License
 
