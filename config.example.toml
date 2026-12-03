@@ -1,0 +1,9 @@
+# Copy to ~/.config/porkbun-tui/config.toml and chmod 600.
+# Create API keys at https://porkbun.com/account/api
+api_key = "pk1_your_public_key"
+secret_key = "sk1_your_secret_key"
+
+# Optional settings (defaults shown).
+# base_url = "https://api.porkbun.com/api/json/v3"
+# default_ttl = 600
+# timeout_secs = 20
